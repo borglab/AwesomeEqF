@@ -130,7 +130,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ghp-import", specifier = ">=2.1.0" },
-    { name = "gtsam-develop", specifier = ">=4.3a1.dev202605012141" },
+    { name = "gtsam-develop", specifier = ">=4.3.2.dev202612020150" },
     { name = "ipykernel", specifier = ">=6.0.0" },
     { name = "jupyter", specifier = ">=1.0.0" },
     { name = "jupyter-book", specifier = ">=2.1.0" },
@@ -369,19 +369,19 @@ wheels = [
 
 [[package]]
 name = "gtsam-develop"
-version = "4.3a1.dev202605012141"
+version = "4.3.2.dev202612020150"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pytest" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/70/61/43bbef48be785d0db036105e3bf88dc038bdb9f20d4f82e67b868ea6ff91/gtsam_develop-4.3a1.dev202605012141-cp313-cp313-macosx_10_15_universal2.whl", hash = "sha256:5c74e5ffebb250958d25a81a45f50f774f3a7f585cf5ec3a806e1f93094afc9c", size = 42527391 },
-    { url = "https://files.pythonhosted.org/packages/e4/4a/3dce7010d95067b3fb57773982532ba299230dfb569eb3aab1abcd2ff4f7/gtsam_develop-4.3a1.dev202605012141-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a928705ed8b83558174e734f491ad4425c9ccd29610db10f435945863cb1c3bf", size = 30153611 },
-    { url = "https://files.pythonhosted.org/packages/34/0b/cf26ecbde6afdc02d126c45680949790c7d2ba3ee5012983941c1405c57d/gtsam_develop-4.3a1.dev202605012141-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e83d7d27ea3d5f3cb05eb91d521f2aaa00b5f86971cefc4e1b76b7f6a260592d", size = 31578130 },
-    { url = "https://files.pythonhosted.org/packages/36/dc/a4ef59a4cbdcf079d9d341f1e16c1dab63afa7abeb453a9f83798d8ab7ef/gtsam_develop-4.3a1.dev202605012141-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:c2b909bb8a2faf3d3eddc724d245fcab75f3635d4b379dc9333c14698d766c9a", size = 42548466 },
-    { url = "https://files.pythonhosted.org/packages/89/b0/723a2f3066499f7008c5f4b942797afa98b85e528b4d5769350dd53aaad5/gtsam_develop-4.3a1.dev202605012141-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e7bcf59cf3d21ff3fb6a8ab1457387354dd7925c5e2480a7a7c3bee1b8c61556", size = 30179367 },
-    { url = "https://files.pythonhosted.org/packages/9e/bc/6acefb76ff9c885609da8e15cf8f20de521b6c9cc12f731ae0d5fa634caa/gtsam_develop-4.3a1.dev202605012141-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:989f32805d8721bdf4d5aed040f7d69c3a4e93f28af3847f2c463926b3b6b263", size = 31578732 },
+    { url = "https://files.pythonhosted.org/packages/48/66/618fb4c16835b6638959b8b9b3c9c247f3ac5def1d9477b9ade03644be93/gtsam_develop-4.3.2.dev202612020150-cp313-cp313-macosx_10_15_universal2.whl", hash = "sha256:a15bda432c6c345e775bb5950b622b93633dba5af5ace8ead3ff518526594d8d", size = 49202673 },
+    { url = "https://files.pythonhosted.org/packages/36/f5/8910ac3de5a1a19059523430adf402b743f6ebe3b6eede4515a02e0d3e0d/gtsam_develop-4.3.2.dev202612020150-cp313-cp313-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6a4a47c3a2c2173ae2ca8683875cfc2f8d0196ed3585adea1a89821b18b58057", size = 34702730 },
+    { url = "https://files.pythonhosted.org/packages/cf/28/d925d1d05296b939be9aa06d8ace32c28cdbb8e53d3948f690056aaccaac/gtsam_develop-4.3.2.dev202612020150-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a0486d26acf8d80c79194972881b033c20999b006160611a5dab77c0ab303237", size = 36164952 },
+    { url = "https://files.pythonhosted.org/packages/d3/68/143dcce85735d7fbefc7a8c07bab3c5021662fa35425afb71c80a8fd285e/gtsam_develop-4.3.2.dev202612020150-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:46a88067ce29fb6c245bff0a52aba9e9ac79a94f95df01f986c309eec94b48e9", size = 49204809 },
+    { url = "https://files.pythonhosted.org/packages/17/90/793537c61f4ee194e1c14a875a37467349ea963d9bad82dd0484e1af2f07/gtsam_develop-4.3.2.dev202612020150-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0c4e078359f34caf6c4983f189eb42ff3f5d7868efe4c6cab1da059e27a0c46e", size = 34727415 },
+    { url = "https://files.pythonhosted.org/packages/37/fc/c7d43db986fb48896796ce24555eeddb98f9a874dae02271ed76ad484067/gtsam_develop-4.3.2.dev202612020150-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a5b06d352238a1c08b45503a69bdee87c1130aa710b55a901b070640fa45850b", size = 36166435 },
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 """
 Python replay example for the unstable EqVIO filter wrapper.
 
-This mirrors the C++ EqVIOFilterExample flow:
+This mirrors the C++ VioEqFExample flow:
 1. load the bundled replay CSV,
 2. initialize from first IMU sample,
 3. run buffered IMU propagation between vision frames,
@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import csv
 import math
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -130,11 +131,11 @@ def read_replay_csv(csv_path: str) -> ReplayLog:
     with open(csv_path, newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames is None:
-            raise ValueError(f"EqVIOFilterExample: empty file: {csv_path}")
+            raise ValueError(f"VioEqFExample: empty file: {csv_path}")
 
         for key in _required_columns():
             if key not in reader.fieldnames:
-                raise ValueError(f"EqVIOFilterExample: missing required column: {key}")
+                raise ValueError(f"VioEqFExample: missing required column: {key}")
 
         for row in reader:
             row_type = (row.get("row_type") or "").strip()
@@ -204,16 +205,16 @@ def read_replay_csv(csv_path: str) -> ReplayLog:
                     event = events[seq_to_vision_event[seq]]
                     if event.frame_idx != frame_idx:
                         raise ValueError(
-                            f"EqVIOFilterExample: inconsistent frame_idx for vision seq={seq}"
+                            f"VioEqFExample: inconsistent frame_idx for vision seq={seq}"
                         )
                     if abs(event.t_abs - t_abs) > 1e-9:
                         raise ValueError(
-                            f"EqVIOFilterExample: inconsistent t_abs for vision seq={seq}"
+                            f"VioEqFExample: inconsistent t_abs for vision seq={seq}"
                         )
                     event.vision[landmark_id] = np.array([u_norm, v_norm])
                 continue
 
-            raise ValueError(f"EqVIOFilterExample: unknown row_type: {row_type}")
+            raise ValueError(f"VioEqFExample: unknown row_type: {row_type}")
 
     events.sort(key=lambda event: event.seq)
     return ReplayLog(metadata=metadata, events=events)
@@ -269,8 +270,8 @@ def _initial_covariance_from_metadata(metadata: Dict[str, str]) -> np.ndarray:
 
 def _params_from_metadata(
     metadata: Dict[str, str],
-) -> gtsam_unstable.eqvio.EqVIOFilterParams:
-    params = gtsam_unstable.eqvio.EqVIOFilterParams()
+) -> gtsam_unstable.eqvio.VioEqFParams:
+    params = gtsam_unstable.eqvio.VioEqFParams()
     params.initialPointDepth = _metadata_finite_float(metadata, "eqf.initial_point_depth", 10.0)
     params.initialPointVariance = _metadata_finite_float(
         metadata, "eqf.initial_point_variance", 1.0
@@ -320,7 +321,7 @@ def _params_from_metadata(
 
 
 def main() -> None:
-    csv_path = "/Users/apollo/Downloads/eqvio_processed_60s_withgt.csv"
+    csv_path = str(Path(__file__).resolve().parent.parent / "data" / "eqvio_processed_60s.csv")
     log = read_replay_csv(csv_path)
 
     camera_offset = _camera_offset_from_metadata(log.metadata)
@@ -333,7 +334,7 @@ def main() -> None:
     if camera_offset is not None:
         xi_ref.cameraOffset = camera_offset
 
-    filter_eqf: Optional[gtsam_unstable.eqvio.EqVIOFilter] = None
+    filter_eqf: Optional[gtsam_unstable.eqvio.VioEqF] = None
     camera = gtsam.PinholeCameraCal3_S2(
         gtsam.Pose3(), gtsam.Cal3_S2(1.0, 1.0, 0.0, 0.0, 0.0)
     )
@@ -348,7 +349,7 @@ def main() -> None:
     for event in log.events:
         if event.kind == "imu":
             if filter_eqf is None:
-                filter_eqf = gtsam_unstable.eqvio.EqVIOFilter(
+                filter_eqf = gtsam_unstable.eqvio.VioEqF(
                     xi_ref, initial_covariance, gtsam.KeyVector(), params
                 )
             if not gravity_initialized and event.imu is not None:
