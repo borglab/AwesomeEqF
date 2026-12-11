@@ -245,5 +245,6 @@ def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
             log["bias_gyro"].append(f.biasGyro())
             log["bias_accel"].append(f.biasAccel())
             log["error"].append(f.errorStateVector(truth))
-            log["covariance"].append(f.errorCovariance())
+            # errorCovariance() is a view into the filter: keep a copy.
+            log["covariance"].append(np.array(f.errorCovariance()))
     return FilterRun(**{name: np.array(values) for name, values in log.items()})
