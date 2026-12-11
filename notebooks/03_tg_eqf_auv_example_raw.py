@@ -312,6 +312,93 @@ def turn_mask(t: np.ndarray, config: SimConfig) -> np.ndarray:
                    for start in config.turn_starts], axis=0)
 
 
+NAV_EPS0 = np.array([0.3, -0.2, 0.4, 0.5, 0.2, -0.3, 1.0, 2.0, -1.0] + [0.0] * 9)
+BIAS_EPS0 = np.concatenate([np.zeros(9), 0.01 * np.array([0.3, -0.2, 0.4, 0.5, 0.2, -0.3]),
+                            np.zeros(3)])
+SCALE = 3.0
+
+
+def tg_input(omega: np.ndarray, accel: np.ndarray, gravity: np.ndarray) -> tgeqf.Input:
+    """IMU input with the virtual velocity input and all bias drifts at zero."""
+    u = tgeqf.Input()
+    u.w, u.a, u.v = omega, accel, np.zeros(3)
+    u.tau_w = u.tau_a = u.tau_v = np.zeros(3)
+    u.g_vec = gravity
+    return u
+
+
+def lift_minus_body_rate(xi: tgeqf.State, omega: np.ndarray, accel: np.ndarray,
+                         gravity: np.ndarray) -> float:
+    """Largest difference between the lift's navigation part and T^{-1} Tdot.
+
+    From the INS equations, T^{-1} Tdot = (omega - b_w, a - b_a + R^T g,
+    -b_v + R^T v), with the virtual velocity input at zero.
+    """
+    lifted = tgeqf.Lift(tg_input(omega, accel, gravity))(xi, None)[:9]
+    R, v, b = xi.T.rotation().matrix(), xi.T.xMatrix()[:, 0], xi.b
+    body_rate = np.concatenate([omega - b[:3], accel - b[3:6] + R.T @ gravity,
+                                -b[6:] + R.T @ v])
+    return float(np.max(np.abs(lifted - body_rate)))
+
+
+def scaled_error_pair(eps0: np.ndarray, scale: float, traj: Trajectory,
+                      start: float, duration: float):
+    """Errors of two measurement-free filters, started at eps0 and scale * eps0.
+
+    The truth starts on the trajectory at `start` and is integrated through the
+    lift with the trajectory's noiseless IMU readings, as the filter is; the
+    filters see the same readings and no process noise.
+    """
+    dt = traj.t[1] - traj.t[0]
+    first = int(round(start / dt))
+    steps = int(round(duration / dt))
+    origin = tgeqf.State.identity()
+    gravity = SimConfig().gravity
+    xi_start = make_state(traj.R[first], traj.v[first], traj.p[first],
+                          np.zeros(3), np.zeros(3))
+    X_true = tgeqf.phiInverse(origin, xi_start)
+    filters = [tgeqf.TGEqF(origin, 1e-4 * np.eye(18),
+                           tgeqf.TGElement.Expmap(-s * eps0) * X_true)
+               for s in (1.0, scale)]
+    no_noise = np.zeros((18, 18))
+    errors = ([], [])
+    for k in range(first, first + steps + 1):
+        xi_true = tgeqf.phi(X_true, origin)
+        for f, log in zip(filters, errors):
+            log.append(f.errorStateVector(xi_true))
+            f.propagate(traj.omega[k], traj.specific_force[k], gravity, no_noise, dt)
+        lift = tgeqf.Lift(tg_input(traj.omega[k], traj.specific_force[k], gravity))
+        X_true = X_true * tgeqf.TGElement.Expmap(lift(xi_true, None) * dt)
+    return np.array(errors[0]), np.array(errors[1])
+
+
+def scaling_deviation(errors: np.ndarray, scaled_errors: np.ndarray,
+                      scale: float) -> float:
+    """Largest relative departure of the scaled run from scale times the first."""
+    expected = scale * errors
+    return float(np.max(np.linalg.norm(scaled_errors - expected, axis=1)
+                        / np.linalg.norm(expected, axis=1)))
+
+
+def dvl_linearization_errors(direction: np.ndarray, norms: np.ndarray):
+    """DVL prediction error of the standard (C0) and equivariant (C*) output matrices.
+
+    For errors eps = n * direction about the identity origin, compares the
+    exact DVL reading with its linear prediction y0 + C eps.
+    """
+    origin, identity = tgeqf.State.identity(), tgeqf.TGElement.Identity()
+    y0 = tgeqf.DVLMeasurement.predict(origin)
+    C0 = tgeqf.DVLMeasurement.jacobianC0(origin)
+    err_c0, err_cstar = [], []
+    for n in norms:
+        eps = n * direction
+        z = tgeqf.DVLMeasurement.predict(tgeqf.phi(tgeqf.TGElement.Expmap(eps), origin))
+        Cstar = tgeqf.DVLMeasurement.jacobianCstar(origin, identity, z)
+        err_c0.append(np.linalg.norm(z - y0 - C0 @ eps))
+        err_cstar.append(np.linalg.norm(z - y0 - Cstar @ eps))
+    return np.array(err_c0), np.array(err_cstar)
+
+
 def main() -> None:
     config = SimConfig()
     traj = make_lawnmower(config)
