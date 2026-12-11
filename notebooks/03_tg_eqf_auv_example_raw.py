@@ -24,7 +24,10 @@ from gtsam_unstable import tgeqf
 
 @dataclass
 class SimConfig:
-    """Trajectory, sensor and filter settings (paper, Section 7.1)."""
+    """Trajectory, sensor and filter settings, after the paper's Section 7.1.
+
+    The true IMU biases are nonzero here; the paper uses zero true biases.
+    """
 
     duration: float = 300.0
     imu_rate: float = 100.0
