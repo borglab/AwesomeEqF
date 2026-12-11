@@ -14,8 +14,10 @@ is the z component of position.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable, Sequence
 
 import numpy as np
+from scipy.stats import chi2
 import gtsam
 from gtsam_unstable import tgeqf
 
@@ -263,3 +265,77 @@ def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
             # errorCovariance() is a view into the filter: keep a copy.
             log["covariance"].append(np.array(f.errorCovariance()))
     return FilterRun(**{name: np.array(values) for name, values in log.items()})
+
+
+BLOCKS = {"attitude": slice(0, 3), "velocity": slice(3, 6), "position": slice(6, 9)}
+
+
+def monte_carlo(config: SimConfig, seeds: Sequence[int],
+                run: Callable = run_tg_eqf) -> list:
+    """Run a filter on one shared trajectory, one random stream per seed.
+
+    Each seed draws the initial estimate first and then the sensor noise, so
+    any filter given the same seeds sees identical inputs.
+    """
+    traj = make_lawnmower(config)
+    runs = []
+    for seed in seeds:
+        rng = np.random.default_rng(seed)
+        xi_hat0 = initial_estimate(traj, config, rng)
+        runs.append(run(traj, simulate_measurements(traj, config, rng), xi_hat0, config))
+    return runs
+
+
+def anees(runs: Sequence[FilterRun], block: slice) -> np.ndarray:
+    """Average normalized estimation error squared of one error block over time."""
+    dim = block.stop - block.start
+    nees = []
+    for run in runs:
+        error = run.error[:, block]
+        cov = run.covariance[:, block, block]
+        whitened = np.linalg.solve(cov, error[..., None])[..., 0]
+        nees.append(np.einsum("ki,ki->k", error, whitened))
+    return np.mean(nees, axis=0) / dim
+
+
+def chi2_band(n_seeds: int, dim: int, level: float = 0.95) -> tuple:
+    """Interval that holds the ANEES of a consistent filter with this probability."""
+    dof = n_seeds * dim
+    tail = (1.0 - level) / 2.0
+    return chi2.ppf(tail, dof) / dof, chi2.ppf(1.0 - tail, dof) / dof
+
+
+def turn_mask(t: np.ndarray, config: SimConfig) -> np.ndarray:
+    """True while the vehicle is turning."""
+    turn_duration = 2.0 * config.turn_angle / config.peak_yaw_rate
+    return np.any([(t > start) & (t < start + turn_duration)
+                   for start in config.turn_starts], axis=0)
+
+
+def main() -> None:
+    config = SimConfig()
+    traj = make_lawnmower(config)
+    runs = monte_carlo(config, range(20))
+    truth = slice(None, None, int(round(config.imu_rate / 10.0)))
+    attitude = np.array([[np.linalg.norm(rotation_log(Rt.T @ Re))
+                          for Rt, Re in zip(traj.R[truth], run.R)] for run in runs])
+    final = {
+        "attitude [rad]": attitude[:, -1],
+        "velocity [m/s]": [np.linalg.norm(r.v[-1] - traj.v[-1]) for r in runs],
+        "position [m]": [np.linalg.norm(r.p[-1] - traj.p[-1]) for r in runs],
+        "gyro bias [rad/s]": [np.linalg.norm(r.bias_gyro[-1] - config.bias_gyro)
+                              for r in runs],
+        "accel bias [m/s^2]": [np.linalg.norm(r.bias_accel[-1] - config.bias_accel)
+                               for r in runs],
+    }
+    print(f"TG-EqF, {len(runs)} seeds, {config.duration:.0f} s lawnmower dive")
+    for name, errors in final.items():
+        print(f"  final RMSE {name:20s} {np.sqrt(np.mean(np.square(errors))):.4g}")
+    low, high = chi2_band(len(runs), 3)
+    for name, block in BLOCKS.items():
+        print(f"  final ANEES {name:9s} {anees(runs, block)[-1]:.2f}"
+              f"  (consistent: {low:.2f} to {high:.2f})")
+
+
+if __name__ == "__main__":
+    main()
