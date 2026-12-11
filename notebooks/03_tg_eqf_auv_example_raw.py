@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import gtsam
+from gtsam_unstable import tgeqf
 
 
 @dataclass
@@ -113,3 +115,135 @@ def make_lawnmower(config: SimConfig) -> Trajectory:
     specific_force = np.einsum("kji,kj->ki", R, a_world - config.gravity)
     omega = np.column_stack([zeros, zeros, rate])
     return Trajectory(t, R, v, p, omega, specific_force)
+
+
+@dataclass
+class Measurements:
+    """Sensor readings indexed by IMU sample; aiding sensors are sparse."""
+
+    gyro: np.ndarray  # (K, 3)
+    accel: np.ndarray  # (K, 3)
+    dvl: dict  # IMU index -> body-frame velocity (3,)
+    depth: dict  # IMU index -> depth
+
+
+def simulate_measurements(traj: Trajectory, config: SimConfig,
+                          rng: np.random.Generator) -> Measurements:
+    """Truth plus constant bias plus white noise; draws gyro, accel, DVL, depth.
+
+    IMU sample k covers [t_k, t_k+1] and, like the integrated increments a real
+    IMU reports, is the average over that interval (trapezoidal rule).
+    """
+    K, dt = len(traj.t), 1.0 / config.imu_rate
+
+    def interval_average(signal):
+        return np.vstack([(signal[:-1] + signal[1:]) / 2.0, signal[-1:]])
+
+    gyro = interval_average(traj.omega) + config.bias_gyro + rng.standard_normal(
+        (K, 3)) * (config.sigma_gyro / np.sqrt(dt))
+    accel = interval_average(traj.specific_force) + config.bias_accel + (
+        rng.standard_normal((K, 3)) * (config.sigma_accel / np.sqrt(dt)))
+    dvl_indices = np.round(np.arange(0, traj.t[-1] * config.dvl_rate + 1e-9)
+                           * config.imu_rate / config.dvl_rate).astype(int)
+    body_velocity = np.einsum("kji,kj->ki", traj.R[dvl_indices], traj.v[dvl_indices])
+    body_velocity += config.sigma_dvl * rng.standard_normal(body_velocity.shape)
+    depth_indices = np.arange(0, K, int(round(config.imu_rate / config.depth_rate)))
+    depth = traj.p[depth_indices, 2] + config.sigma_depth * rng.standard_normal(
+        len(depth_indices))
+    return Measurements(gyro, accel, dict(zip(dvl_indices.tolist(), body_velocity)),
+                        dict(zip(depth_indices.tolist(), depth)))
+
+
+def make_state(R: np.ndarray, v: np.ndarray, p: np.ndarray,
+               bias_gyro: np.ndarray, bias_accel: np.ndarray) -> tgeqf.State:
+    """TG-EqF state (T, b) with the virtual velocity bias at zero."""
+    xi = tgeqf.State()
+    xi.T = gtsam.Se23(gtsam.Rot3(R), np.column_stack([v, p]))
+    xi.b = np.concatenate([bias_gyro, bias_accel, np.zeros(3)])
+    return xi
+
+
+def initial_estimate(traj: Trajectory, config: SimConfig,
+                     rng: np.random.Generator) -> tgeqf.State:
+    """Initial estimate drawn about the truth as in the paper.
+
+    Attitude is perturbed by a world-frame rotation, the other states additively.
+    """
+    delta_theta = config.initial_sigma_attitude * rng.standard_normal(3)
+    R0 = gtsam.Rot3.Expmap(delta_theta).matrix() @ traj.R[0]
+    v0 = traj.v[0] + config.initial_sigma_velocity * rng.standard_normal(3)
+    p0 = traj.p[0] + config.initial_sigma_position * rng.standard_normal(3)
+    bias_gyro = config.bias_gyro + config.initial_sigma_bias_gyro * rng.standard_normal(3)
+    bias_accel = config.bias_accel + config.initial_sigma_bias_accel * rng.standard_normal(3)
+    return make_state(R0, v0, p0, bias_gyro, bias_accel)
+
+
+def make_filter(xi_hat0: tgeqf.State, config: SimConfig) -> tgeqf.TGEqF:
+    """TG-EqF at the identity origin whose initial estimate is xi_hat0.
+
+    The physical prior (attitude, velocity, position, gyro bias, accel bias) is
+    expressed in the filter's chart by TGEqF.initialCovariance.
+    """
+    sigmas = np.repeat([config.initial_sigma_attitude, config.initial_sigma_velocity,
+                        config.initial_sigma_position, config.initial_sigma_bias_gyro,
+                        config.initial_sigma_bias_accel], 3)
+    Sigma0 = tgeqf.TGEqF.initialCovariance(xi_hat0, np.diag(sigmas**2))
+    origin = tgeqf.State.identity()
+    return tgeqf.TGEqF(origin, Sigma0, tgeqf.phiInverse(origin, xi_hat0))
+
+
+def imu_noise(config: SimConfig) -> tgeqf.ImuNoise:
+    """Continuous-time noise PSDs (sigma squared); no bias random walk."""
+    noise = tgeqf.ImuNoise()
+    noise.gyro = config.sigma_gyro**2
+    noise.accel = config.sigma_accel**2
+    return noise
+
+
+def rotation_log(R: np.ndarray) -> np.ndarray:
+    """Rotation vector of a rotation matrix."""
+    return gtsam.Rot3.Logmap(gtsam.Rot3(R))
+
+
+@dataclass
+class FilterRun:
+    """Estimates and errors logged at 10 Hz; error and covariance share a chart."""
+
+    t: np.ndarray  # (L,)
+    R: np.ndarray  # (L, 3, 3)
+    v: np.ndarray  # (L, 3)
+    p: np.ndarray  # (L, 3)
+    bias_gyro: np.ndarray  # (L, 3)
+    bias_accel: np.ndarray  # (L, 3)
+    error: np.ndarray  # (L, 18)
+    covariance: np.ndarray  # (L, 18, 18)
+
+
+def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
+               config: SimConfig, log_rate: float = 10.0) -> FilterRun:
+    """Propagate on every IMU sample; apply DVL, then depth, where present."""
+    f = make_filter(xi_hat0, config)
+    noise, dt = imu_noise(config), 1.0 / config.imu_rate
+    R_dvl = config.sigma_dvl**2 * np.eye(3)
+    R_depth = np.array([[config.sigma_depth**2]])
+    stride = int(round(config.imu_rate / log_rate))
+    log = {name: [] for name in FilterRun.__dataclass_fields__}
+    for k in range(len(traj.t)):
+        if k > 0:
+            f.propagate(meas.gyro[k - 1], meas.accel[k - 1], config.gravity, noise, dt)
+        if k in meas.dvl:
+            f.updateDvl(meas.dvl[k], R_dvl)
+        if k in meas.depth:
+            f.updateDepthDirect(meas.depth[k], R_depth)
+        if k % stride == 0:
+            truth = make_state(traj.R[k], traj.v[k], traj.p[k], config.bias_gyro,
+                               config.bias_accel)
+            log["t"].append(traj.t[k])
+            log["R"].append(f.attitude().matrix())
+            log["v"].append(f.velocity())
+            log["p"].append(f.position())
+            log["bias_gyro"].append(f.biasGyro())
+            log["bias_accel"].append(f.biasAccel())
+            log["error"].append(f.errorStateVector(truth))
+            log["covariance"].append(f.errorCovariance())
+    return FilterRun(**{name: np.array(values) for name, values in log.items()})
