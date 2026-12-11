@@ -380,6 +380,14 @@ def scaling_deviation(errors: np.ndarray, scaled_errors: np.ndarray,
                         / np.linalg.norm(expected, axis=1)))
 
 
+def dvl_equivariance_gap(X: tgeqf.TGElement, xi: tgeqf.State) -> float:
+    """Difference between h(phi(X, xi)) and rho(X, h(xi)) for the DVL output."""
+    acted_then_measured = tgeqf.DVLMeasurement.predict(tgeqf.phi(X, xi))
+    measured_then_acted = tgeqf.DVLMeasurement.outputAction(
+        X, tgeqf.DVLMeasurement.predict(xi))
+    return float(np.max(np.abs(acted_then_measured - measured_then_acted)))
+
+
 def dvl_linearization_errors(direction: np.ndarray, norms: np.ndarray):
     """DVL prediction error of the standard (C0) and equivariant (C*) output matrices.
 
