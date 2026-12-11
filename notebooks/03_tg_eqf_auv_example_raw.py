@@ -84,7 +84,12 @@ def _yaw_and_rate(t: np.ndarray, config: SimConfig):
 
 
 def make_lawnmower(config: SimConfig) -> Trajectory:
-    """Level lawnmower at constant speed with a sinusoidal depth profile."""
+    """Lawnmower at constant horizontal speed with a sinusoidal depth profile.
+
+    The vehicle has no roll and pitches along its flight path, R = Rz(yaw) Ry(pitch),
+    so its body x axis follows the velocity and the DVL sees pure surge. A level
+    vehicle would leave the gyro z bias unobservable.
+    """
     steps = int(round(config.duration * config.imu_rate))
     t = np.arange(steps + 1) / config.imu_rate
     yaw, rate = _yaw_and_rate(t, config)
@@ -103,17 +108,27 @@ def make_lawnmower(config: SimConfig) -> Trajectory:
     z_dot = config.depth_amplitude * w_depth * np.cos(w_depth * t)
     z_ddot = -config.depth_amplitude * w_depth**2 * np.sin(w_depth * t)
 
+    pitch = -np.arctan(z_dot / config.speed)
+    pitch_rate = -(z_ddot / config.speed) / (1.0 + (z_dot / config.speed)**2)
+
     cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+    cos_pitch, sin_pitch = np.cos(pitch), np.sin(pitch)
     zeros, ones = np.zeros_like(t), np.ones_like(t)
-    R = np.stack([np.column_stack([cos_yaw, -sin_yaw, zeros]),
-                  np.column_stack([sin_yaw, cos_yaw, zeros]),
-                  np.column_stack([zeros, zeros, ones])], axis=1)
+    Rz = np.stack([np.column_stack([cos_yaw, -sin_yaw, zeros]),
+                   np.column_stack([sin_yaw, cos_yaw, zeros]),
+                   np.column_stack([zeros, zeros, ones])], axis=1)
+    Ry = np.stack([np.column_stack([cos_pitch, zeros, sin_pitch]),
+                   np.column_stack([zeros, ones, zeros]),
+                   np.column_stack([-sin_pitch, zeros, cos_pitch])], axis=1)
+    R = Rz @ Ry
     v = np.column_stack([config.speed * cos_yaw, config.speed * sin_yaw, z_dot])
     p = np.column_stack([xy_fine[::fine], z])
     a_world = np.column_stack([-config.speed * rate * sin_yaw,
                                config.speed * rate * cos_yaw, z_ddot])
     specific_force = np.einsum("kji,kj->ki", R, a_world - config.gravity)
-    omega = np.column_stack([zeros, zeros, rate])
+    # Body rate of Rz(yaw) Ry(pitch): the yaw rate seen in the pitched frame
+    # plus the pitch rate about body y.
+    omega = np.column_stack([-sin_pitch * rate, pitch_rate, cos_pitch * rate])
     return Trajectory(t, R, v, p, omega, specific_force)
 
 
