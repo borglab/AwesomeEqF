@@ -2,8 +2,9 @@
 TG-EqF for acoustic and depth aided inertial navigation.
 
 Simulates an AUV lawnmower dive with a biased IMU, a Doppler velocity log
-(DVL) and a pressure depth sensor, runs the C++ Tangent-Group equivariant
-filter (gtsam_unstable.tgeqf.TGEqF) on it, and prints a Monte Carlo summary.
+(DVL) and a pressure depth sensor, runs two C++ filters on identical data, the
+Tangent-Group equivariant filter (gtsam_unstable.tgeqf.TGEqF) and a
+multiplicative EKF (gtsam_unstable.mekf.MEKF), and prints a Monte Carlo summary.
 Settings follow Lunawat et al., "Equivariant Filter Design for Acoustic and
 Depth Aided Inertial Navigation Systems," arXiv:2609.19742.
 
@@ -13,13 +14,13 @@ is the z component of position.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Sequence
 
 import numpy as np
 from scipy.stats import chi2
 import gtsam
-from gtsam_unstable import tgeqf
+from gtsam_unstable import mekf, tgeqf
 
 
 @dataclass
@@ -198,23 +199,27 @@ def initial_estimate(traj: Trajectory, config: SimConfig,
     return make_state(R0, v0, p0, bias_gyro, bias_accel)
 
 
-def make_filter(xi_hat0: tgeqf.State, config: SimConfig) -> tgeqf.TGEqF:
-    """TG-EqF at the identity origin whose initial estimate is xi_hat0.
-
-    The physical prior (attitude, velocity, position, gyro bias, accel bias) is
-    expressed in the filter's chart by TGEqF.initialCovariance.
-    """
+def navigation_covariance(config: SimConfig) -> np.ndarray:
+    """Physical prior: attitude, velocity, position, gyro bias, accel bias."""
     sigmas = np.repeat([config.initial_sigma_attitude, config.initial_sigma_velocity,
                         config.initial_sigma_position, config.initial_sigma_bias_gyro,
                         config.initial_sigma_bias_accel], 3)
-    Sigma0 = tgeqf.TGEqF.initialCovariance(xi_hat0, np.diag(sigmas**2))
+    return np.diag(sigmas**2)
+
+
+def make_filter(xi_hat0: tgeqf.State, config: SimConfig) -> tgeqf.TGEqF:
+    """TG-EqF at the identity origin whose initial estimate is xi_hat0."""
+    Sigma0 = tgeqf.TGEqF.initialCovariance(xi_hat0, navigation_covariance(config))
     origin = tgeqf.State.identity()
     return tgeqf.TGEqF(origin, Sigma0, tgeqf.phiInverse(origin, xi_hat0))
 
 
-def imu_noise(config: SimConfig) -> tgeqf.ImuNoise:
-    """Continuous-time noise PSDs (sigma squared); no bias random walk."""
-    noise = tgeqf.ImuNoise()
+def imu_noise(config: SimConfig, noise=None):
+    """Continuous-time noise PSDs (sigma squared); no bias random walk.
+
+    Fills `noise`, either filter's ImuNoise; a new tgeqf.ImuNoise by default.
+    """
+    noise = tgeqf.ImuNoise() if noise is None else noise
     noise.gyro = config.sigma_gyro**2
     noise.accel = config.sigma_accel**2
     return noise
@@ -227,7 +232,11 @@ def rotation_log(R: np.ndarray) -> np.ndarray:
 
 @dataclass
 class FilterRun:
-    """Estimates and errors logged at 10 Hz; error and covariance share a chart."""
+    """Estimates and errors logged at 10 Hz; error and covariance share a chart.
+
+    The error has D entries, 18 for the TG-EqF and 15 for the MEKF. Both start
+    with attitude, velocity and position.
+    """
 
     t: np.ndarray  # (L,)
     R: np.ndarray  # (L, 3, 3)
@@ -235,15 +244,18 @@ class FilterRun:
     p: np.ndarray  # (L, 3)
     bias_gyro: np.ndarray  # (L, 3)
     bias_accel: np.ndarray  # (L, 3)
-    error: np.ndarray  # (L, 18)
-    covariance: np.ndarray  # (L, 18, 18)
+    error: np.ndarray  # (L, D)
+    covariance: np.ndarray  # (L, D, D)
 
 
-def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
-               config: SimConfig, log_rate: float = 10.0) -> FilterRun:
-    """Propagate on every IMU sample; apply DVL, then depth, where present."""
-    f = make_filter(xi_hat0, config)
-    noise, dt = imu_noise(config), 1.0 / config.imu_rate
+def run_filter(f, noise, covariance: Callable, state: Callable, traj: Trajectory,
+               meas: Measurements, config: SimConfig, log_rate: float = 10.0) -> FilterRun:
+    """Propagate on every IMU sample; apply DVL, then depth, where present.
+
+    `covariance` reads the filter's covariance, and `state` builds its state type
+    from (R, v, p, gyro bias, accel bias), used for the true state.
+    """
+    dt = 1.0 / config.imu_rate
     R_dvl = config.sigma_dvl**2 * np.eye(3)
     R_depth = np.array([[config.sigma_depth**2]])
     stride = int(round(config.imu_rate / log_rate))
@@ -256,8 +268,8 @@ def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
         if k in meas.depth:
             f.updateDepthDirect(meas.depth[k], R_depth)
         if k % stride == 0:
-            truth = make_state(traj.R[k], traj.v[k], traj.p[k], config.bias_gyro,
-                               config.bias_accel)
+            truth = state(traj.R[k], traj.v[k], traj.p[k], config.bias_gyro,
+                          config.bias_accel)
             log["t"].append(traj.t[k])
             log["R"].append(f.attitude().matrix())
             log["v"].append(f.velocity())
@@ -265,9 +277,39 @@ def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
             log["bias_gyro"].append(f.biasGyro())
             log["bias_accel"].append(f.biasAccel())
             log["error"].append(f.errorStateVector(truth))
-            # errorCovariance() is a view into the filter: keep a copy.
-            log["covariance"].append(np.array(f.errorCovariance()))
+            # The covariance is a view into the filter: keep a copy.
+            log["covariance"].append(np.array(covariance()))
     return FilterRun(**{name: np.array(values) for name, values in log.items()})
+
+
+def run_tg_eqf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
+               config: SimConfig) -> FilterRun:
+    """Run the TG-EqF from the initial estimate xi_hat0."""
+    f = make_filter(xi_hat0, config)
+    return run_filter(f, imu_noise(config), f.errorCovariance, make_state, traj, meas,
+                      config)
+
+
+def make_mekf_state(R: np.ndarray, v: np.ndarray, p: np.ndarray,
+                    bias_gyro: np.ndarray, bias_accel: np.ndarray) -> mekf.MEKFState:
+    """MEKF state (R, v, p, gyro bias, accel bias)."""
+    return mekf.MEKFState(gtsam.Rot3(R), v, p, bias_gyro, bias_accel)
+
+
+def make_mekf(xi_hat0: tgeqf.State, config: SimConfig) -> mekf.MEKF:
+    """MEKF with the same initial estimate and physical prior as make_filter."""
+    v, p = xi_hat0.T.xMatrix().T
+    X0 = make_mekf_state(xi_hat0.T.rotation().matrix(), v, p, xi_hat0.b[:3],
+                         xi_hat0.b[3:6])
+    return mekf.MEKF(X0, mekf.MEKF.initialCovariance(X0, navigation_covariance(config)))
+
+
+def run_mekf(traj: Trajectory, meas: Measurements, xi_hat0: tgeqf.State,
+             config: SimConfig) -> FilterRun:
+    """Run the MEKF on the inputs run_tg_eqf takes."""
+    f = make_mekf(xi_hat0, config)
+    return run_filter(f, imu_noise(config, mekf.ImuNoise()), f.covariance,
+                      make_mekf_state, traj, meas, config)
 
 
 BLOCKS = {"attitude": slice(0, 3), "velocity": slice(3, 6), "position": slice(6, 9)}
@@ -410,29 +452,35 @@ def dvl_linearization_errors(direction: np.ndarray, norms: np.ndarray):
     return np.array(err_c0), np.array(err_cstar)
 
 
-def main() -> None:
-    config = SimConfig()
-    traj = make_lawnmower(config)
-    runs = monte_carlo(config, range(20))
-    truth = slice(None, None, int(round(config.imu_rate / 10.0)))
-    attitude = np.array([[np.linalg.norm(rotation_log(Rt.T @ Re))
-                          for Rt, Re in zip(traj.R[truth], run.R)] for run in runs])
-    final = {
-        "attitude [rad]": attitude[:, -1],
-        "velocity [m/s]": [np.linalg.norm(r.v[-1] - traj.v[-1]) for r in runs],
-        "position [m]": [np.linalg.norm(r.p[-1] - traj.p[-1]) for r in runs],
-        "gyro bias [rad/s]": [np.linalg.norm(r.bias_gyro[-1] - config.bias_gyro)
-                              for r in runs],
-        "accel bias [m/s^2]": [np.linalg.norm(r.bias_accel[-1] - config.bias_accel)
-                               for r in runs],
+def final_rmse(runs: Sequence[FilterRun], traj: Trajectory, config: SimConfig) -> dict:
+    """RMSE over the runs of each physical state at the end of the dive."""
+    errors = {
+        "attitude [rad]": [rotation_log(traj.R[-1].T @ r.R[-1]) for r in runs],
+        "velocity [m/s]": [r.v[-1] - traj.v[-1] for r in runs],
+        "position [m]": [r.p[-1] - traj.p[-1] for r in runs],
+        "gyro bias [rad/s]": [r.bias_gyro[-1] - config.bias_gyro for r in runs],
+        "accel bias [m/s^2]": [r.bias_accel[-1] - config.bias_accel for r in runs],
     }
-    print(f"TG-EqF, {len(runs)} seeds, {config.duration:.0f} s lawnmower dive")
-    for name, errors in final.items():
-        print(f"  final RMSE {name:20s} {np.sqrt(np.mean(np.square(errors))):.4g}")
-    low, high = chi2_band(len(runs), 3)
-    for name, block in BLOCKS.items():
-        print(f"  final ANEES {name:9s} {anees(runs, block)[-1]:.2f}"
-              f"  (consistent: {low:.2f} to {high:.2f})")
+    return {name: float(np.sqrt(np.mean(np.sum(np.square(e), axis=1))))
+            for name, e in errors.items()}
+
+
+def main() -> None:
+    seeds = range(20)
+    low, high = chi2_band(len(seeds), 3)
+    for degrees in (5.0, 15.0):
+        config = replace(SimConfig(), initial_sigma_attitude=np.deg2rad(degrees))
+        traj = make_lawnmower(config)
+        print(f"{len(seeds)} seeds, {config.duration:.0f} s lawnmower dive, "
+              f"{degrees:.0f} deg initial attitude uncertainty")
+        for filter_name, run in [("TG-EqF", run_tg_eqf), ("MEKF", run_mekf)]:
+            runs = monte_carlo(config, seeds, run)
+            print(f"  {filter_name}")
+            for name, value in final_rmse(runs, traj, config).items():
+                print(f"    final RMSE {name:20s} {value:.4g}")
+            for name, block in BLOCKS.items():
+                print(f"    final ANEES {name:9s} {anees(runs, block)[-1]:.2f}"
+                      f"  (consistent: {low:.2f} to {high:.2f})")
 
 
 if __name__ == "__main__":
