@@ -1,4 +1,4 @@
-gtsam-develop>=4.3.2.dev202612020150
+gtsam-develop>=4.3.2.dev202612120653
 numpy>=1.21.0
 scipy>=1.7.0
 plotly>=6.0.0

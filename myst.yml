@@ -9,6 +9,7 @@ project:
       children:
         - file: notebooks/01_abc_eqf_example.ipynb
         - file: notebooks/02_eqvio_example.ipynb
+        - file: notebooks/03_tg_eqf_auv_example.ipynb
     - file: CONTRIBUTING.md
 site:
   options:

@@ -116,6 +116,10 @@ This page collects and categorizes key papers on invariant and equivariant filte
   _Giulio Delama, Jan Michalczyk, Morten Nissov, Martin Scheiber, Alessandro Fornasier, Kostas Alexis, Stephan Weiss_  
   Proposes a discrete-time EqF for RIO based on a state-of-the-art Lie group symmetry that geometrically couples navigation states and IMU biases, and incorporates radar-IMU extrinsic calibration and multi-state constraint updates.
 
+- **[Equivariant Filter Design for Acoustic and Depth Aided Inertial Navigation Systems](https://arxiv.org/abs/2609.19742)** (2026)  
+  _Arihant Lunawat, Pieter van Goor, Frank Dellaert, Stefan B. Williams_  
+  Applies the Tangent-Group symmetry to underwater dead reckoning with a biased IMU, a Doppler velocity log and a pressure sensor, introducing an equivariant DVL output model with a third-order update; the TG-EqF stays more consistent and accurate than a TFG-IEKF and an MEKF.
+
 ## 3. Applications and Advanced Topics
 
 ### 3.1 Legged Robotics & Contact Estimation
